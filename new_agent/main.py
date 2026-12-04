@@ -36,6 +36,8 @@ def validate_config() -> None:
     if not isinstance(ids, list) or any(type(n) is not int or n < 1 for n in ids) or len(set(ids)) != len(ids):
         raise ValueError("CASE_IDS must be a list of unique positive integers.")
     if config.MODE == "inference":
+        from new_agent.knowledge_sources import validate_source_dirs
+        validate_source_dirs(getattr(config, 'KNOWLEDGE_SOURCE_DIRS', None))
         if type(config.TOP_K_CASES) is not int or config.TOP_K_CASES < 1:
             raise ValueError("TOP_K_CASES must be a positive integer.")
         if not isinstance(config.EMBEDDING_MODEL, str) or not config.EMBEDDING_MODEL.strip():
@@ -123,13 +125,21 @@ def main() -> int:
         cases = dataset_loader.load_inference_cases(
             dataset_path, source_metadata, config.CASE_IDS,
         )
-        from new_agent.infer_retrieval import RuleRetriever, RETRIEVAL_REQUIREMENT_POLICY
+        from new_agent.infer_retrieval import RuleRetriever, PooledRuleRetriever, RETRIEVAL_REQUIREMENT_POLICY
         training_ids = {c["case_number"] for c in source_metadata["selected_cases"]}
-        retriever = RuleRetriever(
-            source_dir, training_case_ids=training_ids,
-            training_cases=dataset_loader.load_cases(dataset_path, sorted(training_ids)),
-            top_k=config.TOP_K_CASES, model_name=config.EMBEDDING_MODEL,
-        )
+        knowledge_dirs = getattr(config, 'KNOWLEDGE_SOURCE_DIRS', None)
+        if knowledge_dirs:
+            from new_agent.knowledge_sources import load_knowledge_sources
+            knowledge_sources = load_knowledge_sources(
+                knowledge_dirs, runs_root=config.RUNS_DIR, dataset_paths=config.DATASET_PATHS)
+            retriever = PooledRuleRetriever(
+                knowledge_sources, top_k=config.TOP_K_CASES, model_name=config.EMBEDDING_MODEL)
+        else:
+            retriever = RuleRetriever(
+                source_dir, training_case_ids=training_ids,
+                training_cases=dataset_loader.load_cases(dataset_path, sorted(training_ids)),
+                top_k=config.TOP_K_CASES, model_name=config.EMBEDDING_MODEL,
+            )
     dataset_path = Path(cases[0]["dataset_path"])
     models = {"model": config.MODEL}
     from new_agent.pec_context_adapter import (
@@ -209,6 +219,20 @@ def main() -> int:
             example_pool_size=len(retriever.examples),
             source_rules_sha256=retriever.sha256,
         )
+        if knowledge_dirs:
+            target_ids = {case['case_number'] for case in cases}
+            settings.update(
+                knowledge_source_selection='exclusive_declared_runs',
+                knowledge_source_dirs=[str(source['directory']) for source in knowledge_sources],
+                knowledge_sources=retriever.knowledge_sources,
+                retrieval_source_case_map=retriever.source_case_map,
+                target_selection_training_run=str(source_dir),
+                knowledge_source_target_overlap=[{
+                    'training_run': str(source['directory']),
+                    'case_ids': sorted(target_ids & {c['case_number'] for c in source['cases']}),
+                } for source in knowledge_sources
+                   if source['metadata']['dataset'] == config.DATASET],
+            )
 
     if phase == "inference_only":
         from new_agent.inference_only_examples import get_examples, VERSION as EXAMPLES_VERSION
@@ -236,7 +260,11 @@ def main() -> int:
     print(f"Mode={config.MODE} | Dataset={config.DATASET} | Model={config.MODEL} | "
           f"Cases={len(cases)} | Max rounds={config.MAX_ROUNDS}", flush=True)
     if phase == "infer":
-        print("Training source:", source_dir, flush=True)
+        if knowledge_dirs:
+            print("Target-selection training run:", source_dir, flush=True)
+            print("Exclusive knowledge sources:", settings['knowledge_source_dirs'], flush=True)
+        else:
+            print("Training source:", source_dir, flush=True)
     print("Experiment:", experiment_dir)
 
     # 3. Run each selected case with its own revision loop and rule registry.

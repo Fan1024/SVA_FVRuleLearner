@@ -86,7 +86,9 @@ def run_inference_pipeline(directory, record: dict, *, retriever=None) -> int:
                         stage = "example_retrieval"
                         example_cases = retriever.retrieve_examples(inputs["requirement"])
                         run_io.update_run(directory, record, retrieved_examples=[
-                            {"case_number": case["case_number"], "similarity": case["similarity"]}
+                            {"case_number": case["case_number"], "similarity": case["similarity"],
+                             **{key: case[key] for key in ('source_training_run', 'source_dataset', 'source_case_number')
+                                if key in case}}
                             for case in example_cases])
                         run_io.save_debug_event(directory, record, "example_retrieval", examples=example_cases)
                     stage = "generation"
@@ -209,7 +211,9 @@ def run_inference_pipeline(directory, record: dict, *, retriever=None) -> int:
                         candidates = prepare_candidates(retrieved, getattr(retriever, "masking_contexts", {}))
                         record["retrieved_rule_bank"] = selector.compact_rule_bank(candidates)
                         run_io.update_run(directory, record, retrieved_cases=[
-                            {"case_number": case["case_number"], "similarity": case["similarity"]}
+                            {"case_number": case["case_number"], "similarity": case["similarity"],
+                             **{key: case[key] for key in ('source_training_run', 'source_dataset', 'source_case_number')
+                                if key in case}}
                             for case in retrieved])
                         run_io.save_debug_event(directory, record, "retrieval",
                             rule_bank=record["retrieved_rule_bank"],

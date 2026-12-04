@@ -1,4 +1,4 @@
-"""Separate example and rule indexes for one selected training run."""
+"""Separate example and rule indexes for default or explicitly declared Train runs."""
 
 import csv
 import hashlib
@@ -68,7 +68,7 @@ class RuleRetriever:
     """Index accepted examples and all recorded guidance from passed cases."""
 
     def __init__(self, training_run_dir, *, training_case_ids, training_cases,
-                 top_k: int, model_name: str):
+                 top_k: int, model_name: str, _defer_index: bool = False):
         self.directory = Path(training_run_dir).resolve()
         self.top_k = top_k
         # Only source requirements/declarations assist masking; no references
@@ -157,6 +157,11 @@ class RuleRetriever:
                 "correction_rounds": sorted({number for number, _ in corrections}),
             })
         self.examples.sort(key=lambda case: case["case_number"])
+        if not _defer_index:
+            self._build_index(model_name)
+
+    def _build_index(self, model_name):
+        """Encode a single globally ranked pool, including any additional sources."""
         if not self.examples and not self.cases:
             self.model = self._cosine_similarity = None
             self.example_embeddings = self.embeddings = []
@@ -183,6 +188,8 @@ class RuleRetriever:
             'excluded_missing_guidance_case_ids': list(self.excluded_missing_guidance_case_ids),
             'ranked_cases': [],
         }
+        if hasattr(self, 'knowledge_sources'):
+            self.last_retrieval_audit['knowledge_sources'] = self.knowledge_sources
         if not self.cases:
             return []
         query = self.model.encode([requirement_for_retrieval(requirement)])
@@ -196,6 +203,7 @@ class RuleRetriever:
             'selected_for_rule_pool': rank <= self.top_k,
             'correction_rounds': self.cases[i]['correction_rounds'],
             'embedding_requirement': requirement_for_retrieval(self.cases[i]['requirement']),
+            **source_identity(self.cases[i]),
         } for rank, i in enumerate(order, 1)]
         selected = []
         for i in order[:self.top_k]:
@@ -205,6 +213,7 @@ class RuleRetriever:
             selected.append({**case, 'similarity': float(scores[i]),
                              'revision_trace': trace, 'trace_status': status})
         return selected
+
 
     def retrieve_examples(self, requirement: str) -> list[dict]:
         """Return up to three diverse accepted pairs from the full ranked pool.
@@ -237,4 +246,66 @@ class RuleRetriever:
         return selected
 
 
+
+
+
+def source_identity(case):
+    """Original source identity accompanies pooled IDs in saved retrieval evidence."""
+    return {key: case[key] for key in
+            ('source_training_run', 'source_dataset', 'source_case_number') if key in case}
+
+
+class PooledRuleRetriever(RuleRetriever):
+    """Rank only declared sources without changing target selection or budgets."""
+
+    def __init__(self, sources, *, top_k, model_name):
+        # sources contain separately validated metadata and original dataset cases.
+        from copy import deepcopy
+        self.directory = Path(sources[0]['directory']).resolve()
+        self.top_k = top_k
+        self.examples, self.cases = [], []
+        self.masking_contexts, self._trace_sources, self._trace_cache = {}, {}, {}
+        self.excluded_unpassed_case_ids = []
+        self.excluded_missing_guidance_case_ids = []
+        self.missing_generated_example_case_ids = []
+        self.knowledge_sources, self.source_case_map = [], {}
+        # Preserve the first declared source's IDs. Other sources get disjoint IDs
+        # for compatibility with masking and the existing selector's Cxxxx IDs.
+        next_id = max(c['case_number'] for c in sources[0]['cases']) + 1
+        for source_index, source in enumerate(sources):
+            original_ids = {c['case_number'] for c in source['cases']}
+            bank = RuleRetriever(source['directory'], training_case_ids=original_ids,
+                                 training_cases=source['cases'], top_k=top_k,
+                                 model_name=model_name, _defer_index=True)
+            mapping = {}
+            for original in sorted(original_ids):
+                pooled = original if source_index == 0 else next_id
+                if source_index:
+                    next_id += 1
+                mapping[original] = pooled
+                self.source_case_map[pooled] = {
+                    'source_training_run': str(bank.directory),
+                    'source_dataset': source['metadata']['dataset'],
+                    'source_case_number': original,
+                }
+            for name in ('examples', 'cases'):
+                for case in getattr(bank, name):
+                    pooled = mapping[case['case_number']]
+                    getattr(self, name).append({**deepcopy(case), 'case_number': pooled,
+                                               **self.source_case_map[pooled]})
+            for name in ('masking_contexts', '_trace_sources', '_trace_cache'):
+                getattr(self, name).update({mapping[n]: value for n, value in getattr(bank, name).items()})
+            for name in ('excluded_unpassed_case_ids', 'excluded_missing_guidance_case_ids',
+                         'missing_generated_example_case_ids'):
+                getattr(self, name).extend(mapping[n] for n in getattr(bank, name))
+            self.knowledge_sources.append({
+                'training_run': str(bank.directory), 'dataset': source['metadata']['dataset'],
+                'dataset_sha256': source['metadata']['dataset_sha256'],
+                'rules_sha256': bank.sha256,
+                'selected_case_ids': sorted(original_ids),
+                'eligible_rule_cases': len(bank.cases), 'example_cases': len(bank.examples),
+            })
+        self.sha256 = hashlib.sha256(json.dumps(
+            self.knowledge_sources, sort_keys=True).encode('utf-8')).hexdigest()
+        self._build_index(model_name)
 

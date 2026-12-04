@@ -98,8 +98,19 @@ RUNS_DIR = Path(__file__).resolve().parent / "runs"
 # Used only by MODE = "inference". Ignored by train.
 # None selects the most recently completed compatible Train run.
 # An absolute path or a directory name relative to RUNS_DIR selects one run.
-# This SAME run supplies the retrieval bank and the default held-out selection.
+# This run defines the default held-out selection. It also supplies retrieval
+# unless KNOWLEDGE_SOURCE_DIRS explicitly replaces the retrieval sources.
 TRAINING_RUN_DIR = None
+
+# Optional EXCLUSIVE retrieval sources for MODE = "inference" only.
+# [] or None uses TRAINING_RUN_DIR as before. A nonempty list REPLACES that
+# retrieval bank: ONLY listed runs participate. Names are relative to RUNS_DIR;
+# absolute paths also work. The selected sources supply BOTH example and
+# diagnosis/rule retrieval, with one global TOP_K_CASES and three-example limit.
+# TRAINING_RUN_DIR still determines target held-out cases; it is NOT retrieved
+# when this list is nonempty unless explicitly included in the list.
+# Example: ["Train_..._nl2sva_human", "Train_..._nl2sva_machine"]
+KNOWLEDGE_SOURCE_DIRS = []
 
 # Retrieve passed cases with recorded guidance from all training rounds.
 TOP_K_CASES = 8
