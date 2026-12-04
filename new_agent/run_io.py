@@ -215,8 +215,9 @@ def create_experiment(
     if phase not in ("train", "infer", "inference_only"):
         raise ValueError("phase must be 'train', 'infer' or 'inference_only'.")
     requires_source = phase == "infer"
-    if requires_source != (source_training_run is not None):
-        raise ValueError("Retrieval inference requires a training run; other modes do not accept one.")
+    if ((requires_source and source_training_run is None and not settings.get("knowledge_source_dirs"))
+            or (not requires_source and source_training_run is not None)):
+        raise ValueError("Retrieval inference requires a target training run or explicit knowledge sources; other modes do not accept a training run.")
     directory_label = re.sub(r"[^A-Za-z0-9_-]+", "_", dataset).strip("_") or "dataset"
     directory = create_run(directory_label, runs_root=runs_root, phase=phase)
     metadata = {
@@ -1110,6 +1111,7 @@ def print_summary(run_dir, record: dict) -> None:
     for key, label in (("trace_error", "Trace save error"), ("summary_error", "Summary save error")):
         if record.get(key):
             print(f"  {label}: {record[key]}", flush=True)
+
 
 
 
