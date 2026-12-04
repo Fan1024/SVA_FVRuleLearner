@@ -38,6 +38,9 @@ def validate_config() -> None:
     if config.MODE == "inference":
         from new_agent.knowledge_sources import validate_source_dirs
         validate_source_dirs(getattr(config, 'KNOWLEDGE_SOURCE_DIRS', None))
+        if (type(config.TRAIN_FRACTION) not in (int, float)
+                or not isfinite(config.TRAIN_FRACTION) or not 0 <= config.TRAIN_FRACTION < 1):
+            raise ValueError("Inference TRAIN_FRACTION must be finite and in [0, 1).")
         if type(config.TOP_K_CASES) is not int or config.TOP_K_CASES < 1:
             raise ValueError("TOP_K_CASES must be a positive integer.")
         if not isinstance(config.EMBEDDING_MODEL, str) or not config.EMBEDDING_MODEL.strip():
@@ -118,20 +121,23 @@ def main() -> int:
         cases = dataset_loader.load_cases(config.DATASET_PATH, config.CASE_IDS)
     else:
         dataset_path = dataset_loader.resolve_dataset_path(config.DATASET_PATH)
-        if config.TRAIN_FRACTION == 0:
-            if not getattr(config, 'KNOWLEDGE_SOURCE_DIRS', None):
-                raise ValueError('TRAIN_FRACTION = 0 in inference requires KNOWLEDGE_SOURCE_DIRS.')
+        target_cases = dataset_loader.load_cases(dataset_path)
+        training_ids = set()
+        if config.CASE_IDS:
             cases = dataset_loader.load_cases(dataset_path, config.CASE_IDS)
+        elif config.TRAIN_FRACTION == 0:
+            cases = target_cases
         else:
-            source_dir, source_metadata = run_io.select_training_run(
-                dataset=config.DATASET, dataset_path=dataset_path,
-                runs_root=config.RUNS_DIR, training_run_dir=config.TRAINING_RUN_DIR,
-            )
-            cases = dataset_loader.load_inference_cases(
-                dataset_path, source_metadata, config.CASE_IDS,
-            )
+            target_training, cases = dataset_loader.split_cases(
+                target_cases, train_fraction=config.TRAIN_FRACTION, split_seed=config.SPLIT_SEED)
+            training_ids = {case["case_number"] for case in target_training}
+            dataset_split = {
+                "method": "fvrulelearner_test_first_shuffle",
+                "train_fraction": config.TRAIN_FRACTION, "seed": config.SPLIT_SEED,
+                "training_case_ids": sorted(training_ids),
+                "inference_case_ids": [case["case_number"] for case in cases],
+            }
         from new_agent.infer_retrieval import RuleRetriever, PooledRuleRetriever, RETRIEVAL_REQUIREMENT_POLICY
-        training_ids = {c["case_number"] for c in source_metadata["selected_cases"]} if source_metadata else set()
         knowledge_dirs = getattr(config, 'KNOWLEDGE_SOURCE_DIRS', None)
         if knowledge_dirs:
             from new_agent.knowledge_sources import load_knowledge_sources
@@ -140,9 +146,14 @@ def main() -> int:
             retriever = PooledRuleRetriever(
                 knowledge_sources, top_k=config.TOP_K_CASES, model_name=config.EMBEDDING_MODEL)
         else:
+            source_dir, source_metadata = run_io.select_training_run(
+                dataset=config.DATASET, dataset_path=dataset_path,
+                runs_root=config.RUNS_DIR, training_run_dir=None,
+            )
+            source_ids = {case["case_number"] for case in source_metadata["selected_cases"]}
             retriever = RuleRetriever(
-                source_dir, training_case_ids=training_ids,
-                training_cases=dataset_loader.load_cases(dataset_path, sorted(training_ids)),
+                source_dir, training_case_ids=source_ids,
+                training_cases=dataset_loader.load_cases(dataset_path, sorted(source_ids)),
                 top_k=config.TOP_K_CASES, model_name=config.EMBEDDING_MODEL,
             )
     dataset_path = Path(cases[0]["dataset_path"])
@@ -209,10 +220,10 @@ def main() -> int:
             source_training_run=str(source_dir) if source_dir is not None else None,
             inference_case_selection=("explicit_case_ids" if config.CASE_IDS else
                                       "all_dataset_cases" if config.TRAIN_FRACTION == 0 else
-                                      "all_dataset_cases_minus_source_selected_cases"),
-            training_case_ids=[c["case_number"] for c in source_metadata["selected_cases"]] if source_metadata else [],
+                                      "seeded_target_dataset_split"),
+            training_case_ids=sorted(training_ids),
             source_training_case_overlap=[case['case_number'] for case in cases
-                                          if case['case_number'] in training_ids],
+                                          if source_metadata and case['case_number'] in source_ids],
             retrieval_top_k=config.TOP_K_CASES, embedding_model=config.EMBEDDING_MODEL,
             retrieval_requirement_text=RETRIEVAL_REQUIREMENT_POLICY,
             retrieval_eligible_cases=len(retriever.cases),
@@ -232,7 +243,7 @@ def main() -> int:
                 knowledge_source_dirs=[str(source['directory']) for source in knowledge_sources],
                 knowledge_sources=retriever.knowledge_sources,
                 retrieval_source_case_map=retriever.source_case_map,
-                target_selection_training_run=str(source_dir) if source_dir is not None else None,
+                target_selection_training_run=None,
                 knowledge_source_target_overlap=[{
                     'training_run': str(source['directory']),
                     'case_ids': sorted(target_ids & {c['case_number'] for c in source['cases']}),
@@ -267,7 +278,7 @@ def main() -> int:
           f"Cases={len(cases)} | Max rounds={config.MAX_ROUNDS}", flush=True)
     if phase == "infer":
         if knowledge_dirs:
-            print("Target-selection training run:", source_dir if source_dir is not None else "none (full-target inference)", flush=True)
+            print("Target selection: configured fraction/seed or explicit case IDs", flush=True)
             print("Exclusive knowledge sources:", settings['knowledge_source_dirs'], flush=True)
         else:
             print("Training source:", source_dir, flush=True)
@@ -319,6 +330,7 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
 
 
 

@@ -28,7 +28,7 @@ DATASET_PATHS = {
 DATASET_PATH = DATASET_PATHS.get(DATASET)
 
 # Nonempty IDs run exactly these cases, in this order, under the selected MODE.
-# []: train uses the split; inference uses held-out cases from its Train source;
+# []: train/inference use TRAIN_FRACTION and SPLIT_SEED on the target dataset;
 # inference_only runs the full dataset. Explicit inference IDs may overlap Train
 # cases for diagnostic reruns; the overlap is recorded in run_metadata.json.
 # These numbers are not physical CSV line numbers or source task_id values.
@@ -37,8 +37,10 @@ CASE_IDS = []
 # False removes them from prompt copies; formal checking uses the original source.
 LLM_TESTBENCH_COMMENTS_VISIBLE = True
 
-# Used only when MODE = "train" and CASE_IDS = [].
-# Training count = int(total cases * TRAIN_FRACTION); both parts must be nonempty.
+# With CASE_IDS = [], train uses the training partition and inference uses
+# its held-out complement, independently of the selected knowledge sources.
+# Inference only: 0 selects ALL eligible target cases; 0.8 selects held-out 20%.
+# Nonzero fractions use the existing seeded test-first split implementation.
 TRAIN_FRACTION = 0.8
 
 # Keep this seed and the CSV unchanged to reproduce the same split.
@@ -95,20 +97,13 @@ CONFIDENCE_THRESHOLD = 0.2
 # Every invocation creates a separate experiment directory here.
 RUNS_DIR = Path(__file__).resolve().parent / "runs"
 
-# Used only by MODE = "inference". Ignored by train.
-# None selects the most recently completed compatible Train run.
-# An absolute path or a directory name relative to RUNS_DIR selects one run.
-# This run defines the default held-out selection. It also supplies retrieval
-# unless KNOWLEDGE_SOURCE_DIRS explicitly replaces the retrieval sources.
-TRAINING_RUN_DIR = None
-
-# Optional EXCLUSIVE retrieval sources for MODE = "inference" only.
-# [] or None uses TRAINING_RUN_DIR as before. A nonempty list REPLACES that
-# retrieval bank: ONLY listed runs participate. Names are relative to RUNS_DIR;
-# absolute paths also work. The selected sources supply BOTH example and
-# diagnosis/rule retrieval, with one global TOP_K_CASES and three-example limit.
-# TRAINING_RUN_DIR still determines target held-out cases; it is NOT retrieved
-# when this list is nonempty unless explicitly included in the list.
+# Retrieval sources for MODE = "inference"; ignored by training.
+# A nonempty list selects ONLY the listed Train runs (one or several).
+# [] or None selects the most recently completed compatible target-dataset run.
+# Names are relative to RUNS_DIR; absolute paths also work.
+# Sources supply examples AND diagnoses/rules. They do not define target cases:
+# TRAIN_FRACTION, SPLIT_SEED and CASE_IDS control target selection independently.
+# TRAINING_RUN_DIR is replaced by this single source-list setting.
 # Example: ["Train_..._nl2sva_human", "Train_..._nl2sva_machine"]
 KNOWLEDGE_SOURCE_DIRS = []
 
@@ -134,6 +129,7 @@ PEC_CONTEXT_MODULE = None
 
 # Pyslang establishes SVA grouping. Unsupported translations use original source.
 ASSERTION_TREE_PARSER = "pyslang"
+
 
 
 
